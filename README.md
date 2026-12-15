@@ -1,408 +1,249 @@
-# 俄罗斯方块 — Classic Tetris
+# TETRIS · 方块远征
 
-Qt 6.8 / QML + C++20 经典俄罗斯方块，无边框窗口、程序化芯片音效、Korobeiniki 背景音乐。
+经典俄罗斯方块的全面重构：**C++20 负责规则、音频混音与像素渲染，Qt 6.8 QML 只负责布局、按钮和过渡动画**。
 
-<p align="center">
-  <img src="https://img.shields.io/badge/Qt-6.8-green" alt="Qt 6.8">
-  <img src="https://img.shields.io/badge/C%2B%2B-20-blue" alt="C++20">
-  <img src="https://img.shields.io/badge/CMake-3.25%2B-red" alt="CMake 3.25+">
+<p>
+  <img src="https://img.shields.io/badge/Qt-6.8-41CD52" alt="Qt 6.8">
+  <img src="https://img.shields.io/badge/C%2B%2B-20-00599C" alt="C++20">
+  <img src="https://img.shields.io/badge/CMake-3.25%2B-064F8C" alt="CMake 3.25+">
+  <img src="https://img.shields.io/badge/tests-36%20passing-2EA44F" alt="Tests">
 </p>
+
+![方块远征 · 准备界面](docs/screenshots/ready.png)
+
+![方块远征 · 游戏进行中](docs/screenshots/gameplay.png)
 
 ---
 
-## 目录
+## 这次重构解决了什么
 
-- [快速开始](#快速开始)
-- [项目架构](#项目架构)
-- [核心设计](#核心设计)
-  - [C++ ↔ QML 桥接](#c--qml-桥接)
-  - [游戏引擎](#游戏引擎-gameengine)
-  - [棋盘渲染](#棋盘渲染-gameboardqml)
-  - [音频引擎](#音频引擎-audioengine)
-  - [窗口 UI](#窗口-ui-mainqml)
-- [游戏控制](#游戏控制)
-- [游戏机制](#游戏机制)
-- [双实现模式](#双实现模式)
-- [关键设计决策](#关键设计决策)
+| 目标 | 交付 |
+|---|---|
+| **UI** | 「霓虹深夜 / 玻璃卡片」主题：三栏布局、定制标题与色彩系统、立体方块、幽灵落点、消行流光、暂停 / 开始 / 通关 / 结束遮罩、状态胶囊 Toast、悬停与按压缩放。窗口固定 1200×810，兼顾 1080p@125% 缩放。 |
+| **玩法与声音** | 7-bag、完整 SRS 墙踢（顺/逆时针）、暂存、三块预览、幽灵、500ms 锁定延迟与 15 次重置上限、DAS/ARR、连击与 Back-to-Back；**15 关 × 10 行速度曲线，150 行通关**。8-bit 芯片音效，三首可切换经典主题，BGM / SFX 独立音量滑杆。 |
+| **性能** | 棋盘与预览从 1000+ 个 QML 矩形 / Canvas 定时刷新，重构为 **一个 C++ 自绘 `BoardView`**；背景改为无定时器的 C++ 静态绘制。固定数组 + 查表旋转/碰撞、每帧只发一次绘制信号、音频全部预渲染并单流混音。 |
 
 ---
 
 ## 快速开始
 
-```powershell
-# 配置（指向你的 Qt 6.8 安装路径）
-cmake -B build -DCMAKE_PREFIX_PATH=D:/dev/tools/Qt/6.8.3/msvc2022_64
+**依赖：** Qt 6.8+（Quick、Multimedia、Test）、CMake 3.25+、支持 C++20 的 MSVC 2022。
 
-# 编译
-cmake --build build --config Release
+```powershell
+# 配置（本项目默认会尝试 D:/dev/tools/Qt/6.8.3/msvc2022_64，其它路径请传入 CMAKE_PREFIX_PATH）
+cmake -S . -B out/build -G "Visual Studio 17 2022" -A x64 `
+  -DCMAKE_PREFIX_PATH=D:/dev/tools/Qt/6.8.3/msvc2022_64
+
+# 编译（默认会执行 windeployqt，把 Qt 运行时部署到可执行文件旁）
+cmake --build out/build --config Release
 
 # 运行
-./build/Release/TetrisGame.exe
+.\out\build\Release\TetrisGame.exe
+
+# 运行全部测试（规则、音效合成、GameEngine 桥接、吞吐基准）
+ctest --test-dir out/build -C Release --output-on-failure
 ```
 
-**依赖：** Qt 6.8+ (Quick + Multimedia)、CMake 3.25+、MSVC 2022 (C++20)
+- 只想构建、不部署运行时：配置时加 `-DTETRIS_DEPLOY_QT_RUNTIME=OFF`。
+- 命令行冒烟 / 截图验证：
+
+```powershell
+.\out\build\Release\TetrisGame.exe --smoke-test --screenshot artifacts\ready.png
+```
+
+- **开发 / UI 自动化时请保持安静**：先设置 `TETRIS_QA_VOLUME=0.02` 再启动。它只缩放真实输出增益到 2%，不改变界面显示的滑杆值，也不会写入用户设置。正常游玩不要设置该变量。
+
+```powershell
+$env:TETRIS_QA_VOLUME = "0.02"
+.\out\build\Release\TetrisGame.exe
+```
 
 ---
 
-## 项目架构
+## 操作
 
-```
-TetrisGame/
-├── CMakeLists.txt                     # 构建配置 (qt_add_qml_module × 2)
-├── main.cpp                           # 入口：注册 C++ 单例、加载 QML 模块
-├── cmake/                             # CMake 辅助 (编译选项、windeployqt)
-├── src/
-│   ├── GameEngine.h / .cpp            # C++ 游戏引擎
-│   └── AudioEngine.h / .cpp           # C++ 芯片音效合成
-├── qml/
-│   ├── Main.qml                       # 根窗口 (无边框、浮动按钮、拖拽)
-│   ├── qmldir                         # QML 模块清单
-│   ├── basic/
-│   │   └── TetrisConfig.qml           # 单例配置 (颜色、布局常量)
-│   ├── components/
-│   │   ├── GameBoard.qml              # 棋盘 (原生 Rectangle + Repeater)
-│   │   ├── NextPiecePreview.qml       # 下一方块预览 (Canvas)
-│   │   ├── ScorePanel.qml             # 分数/等级/消行 + 开始/暂停按钮
-│   │   ├── GameButton.qml             # 主题按钮 (primary/secondary)
-│   │   ├── KeyLabel.qml               # 键盘快捷键徽章
-│   │   └── BackgroundEffect.qml       # 粒子动画背景 (Canvas)
-│   └── pages/
-│       └── GamePage.qml               # 三栏主布局 (左/中/右)
-└── index.html                         # 浏览器参考实现 (无编译，逻辑相同)
-```
+| 操作 | 按键 |
+|---|---|
+| 左右移动（支持长按 DAS / ARR） | `←` `→` / `A` `D` / 旧版 `H` `L` |
+| 软降（按住连续下落） | `↓` / `S` / 旧版 `J` |
+| 顺时针旋转 | `↑` / `X` / `W` / `Space` |
+| 逆时针旋转 | `Z` / `Ctrl` |
+| 硬降（落子） | `Enter`（非游戏中时为开始 / 继续） |
+| 暂存 HOLD（每次落子限一次） | `C` / `Shift` |
+| 暂停 / 继续 | `P` / `Esc` |
+| 重新开始 | `R`，或右侧「重新开始」 |
+| 背景音乐开关 | `M`，或右上 `BGM` |
+| 选择经典主题 | 顶部 `A 货郎` / `B 三套车` / `C 卡林卡`，或 `1` / `2` / `3` |
+| 背景音乐 / 音效音量 | 右侧「音量」的两条滑杆（点击、拖动、滚轮均可），0–100% |
 
-### 分层职责
-
-| 层 | 技术 | 职责 |
-|----|------|------|
-| **游戏逻辑** | C++ `GameEngine` | 棋盘状态、碰撞检测、消行计分、7-bag 随机、墙踢 |
-| **音频** | C++ `AudioEngine` | PCM 波形合成、BGM 循环、SFX 播放 |
-| **渲染** | QML `Rectangle` + `Repeater` | 棋盘 400 格原生渲染、方块颜色绑定 |
-| **UI** | QML Window | 无边框窗口、浮动按钮、全窗口拖拽、键盘处理 |
+游戏开始、暂停、继续、重开、结束都有右侧主按钮和棋盘遮罩按钮；鼠标和键盘焦点切换时会自动释放按住的方向键，避免「粘键」。
 
 ---
 
-## 核心设计
+## 玩法与关卡
 
-### C++ ↔ QML 桥接
+### 规则
 
-C++ 对象通过 `qmlRegisterSingletonInstance` 注册为 QML 单例——**不使用 `QQmlContext::setContextProperty()`**（后者在 Qt 6 中不会传递到 QML 模块）。
+- **10 × 20** 棋盘，7-bag 洗牌（每 7 个必定各出现一次 I/O/T/S/Z/J/L）。
+- **SRS 旋转系统**：完整 JLSTZ / I 双向墙踢表；O 块旋转为空操作。
+- **暂存 HOLD + 3 步 NEXT 队列 + 幽灵落点**。
+- **锁定延迟 500 ms**，每次落子最多重置 15 次；成功移动 / 旋转才会消耗重置次数。
+- **DAS 150 ms / ARR 35 ms**；软降 35 ms/格。全部由 C++ 的 `advance(ms)` 驱动，QML 不处理键盘连发。
+- **顶出判定**：新方块生成位置被占用 → 游戏结束；未完成的方块全部落在可见区域之外 → 游戏结束。
 
-```cpp
-// main.cpp
-GameEngine  gameEngine;
-AudioEngine audioEngine;
-qmlRegisterSingletonInstance("GameBackend", 1, 0, "GameEngine",  &gameEngine);
-qmlRegisterSingletonInstance("GameBackend", 1, 0, "AudioEngine", &audioEngine);
-```
+### 15 个关卡与通关
 
-```qml
-// QML 中直接使用
-import GameBackend 1.0
-Text { text: GameEngine.score.toLocaleString() }
-GameButton { onClicked: GameEngine.startGame() }
-```
+- 每消除 10 行升 1 级，最高 15 级；**累计 150 行即通关**（第 15 级从 140 行开始，最后再消 10 行）。
+- 第 15 级仍保持合理速度 `70 ms`，不是「瞬间砸死」；前 4 级 1000 → 600 ms 留足熟悉时间。
 
-### QML 模块系统
+| 等级 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 重力间隔 (ms) | 1000 | 850 | 720 | 600 | 500 | 410 | 330 | 260 | 200 | 160 | 130 | 105 | 90 | 80 | 70 |
 
-项目包含两个 QML 模块：
-
-| 模块 | URI | 类型 | 说明 |
-|------|-----|------|------|
-| TetrisGame | `TetrisGame` | `qt_add_qml_module` | 主模块，包含所有页面和组件 |
-| TetrisConfig | `TetrisConfig` | 静态库 + `QT_QML_SINGLETON_TYPE` | 全局配置单例（颜色、布局） |
-
-`qmldir` 显式列出所有组件名称和路径，确保 qmlcachegen 正确解析模块内的类型引用。
-
-### 游戏引擎 (`GameEngine`)
-
-**状态模型：**
-
-```
-m_board: QList<QList<int>>    → 20 行 × 10 列
-                                 0 = 空
-                                 1…7 = 方块类型 + 1（1-based 存储）
-
-m_currentPiece: Piece         → { type, shape, x, y }
-                                 当前下落中的方块
-
-m_bag: QList<int>             → 7-bag 随机队列
-```
-
-**核心算法：**
-
-| 算法 | 细节 |
-|------|------|
-| 随机 | 7-bag Fisher-Yates 洗牌，袋空自动填充 |
-| 碰撞 | 遍历 shape 矩阵 + 边界检查 (bx<0、bx>=COLS、by>=ROWS) |
-| 旋转 | 顺时针矩阵转置 + 8 位墙踢偏移 `{(0,0),(-1,0),(1,0),(0,-1),(-1,-1),(1,-1),(-2,0),(2,0)}` |
-| 幽灵 | `computeGhostY()` 逐格下落至碰撞，渲染时 20% 透明度 |
-| 重力 | `QTimer` 单次触发模式，15 级速度 (800ms→40ms) |
-| 计分 | `{0,100,300,500,800}[lines] × level`，软降 +1/格，硬降 +2/格 |
-| 消行 | 从底部扫描→移除满行→顶部补空行→emit `linesCleared(count)` |
-
-**单格访问器（关键设计决策）：**
-
-Qt 6.8 qmlcachegen 无法在 QML JavaScript 中可靠访问嵌套 `QVariantList`（`board[r][c]`、`shape[r][c]` 静默失败）。解决方案是提供返回单个 `int` 的 `Q_INVOKABLE` 方法：
-
-```cpp
-Q_INVOKABLE int boardCell(int row, int col) const;        // 锁定方块 (0=空, 1-7)
-Q_INVOKABLE int currentPieceCell(int row, int col) const;  // 激活方块 (0/1)
-Q_INVOKABLE int ghostCell(int row, int col) const;         // 幽灵方块 (0/1)
-```
-
-**状态修订计数器：**
-
-QML 绑定系统只能追踪 `Q_PROPERTY` 依赖，无法追踪 `Q_INVOKABLE` 方法的内部依赖。因此在 `GameEngine` 中增加了一个计数器属性：
-
-```cpp
-Q_PROPERTY(int stateRevision READ stateRevision NOTIFY stateChanged)
-// notifyAll() 中：m_stateRevision++; emit stateChanged();
-```
-
-在 QML 中，每个绑定第一行读取 `GameEngine.stateRevision`，确保 `stateChanged` 时强制执行重算。
-
-### 棋盘渲染 (`GameBoard.qml`)
-
-**核心决策：零 Canvas，纯原生 QML `Rectangle`。**
-
-Qt 6.8 的 Canvas `onPaint` 在此项目配置下完全无法使用——内联定义、独立组件文件、`requestPaint()` 持续循环、Timer 触发、信号连接……全部失败。这是 qmlcachegen 编译器层面的问题。
-
-**最终方案：400 个 `Rectangle`，两层 `Repeater`。**
-
-| 层 | Repeater | z | 内容 |
-|----|----------|---|------|
-| 主体 | 200 项 (20×10) | 0 | 锁定方块 + 激活方块（合并绑定） |
-| 幽灵 | 200 项 (20×10) | 1 | 幽灵方块 (opacity: 0.2) |
-
-```qml
-// 每格仅调用一个 C++ 高层方法——零 QML 条件逻辑
-// Each cell calls ONE high-level C++ method — zero QML conditionals
-color: {
-    GameEngine.stateRevision;
-    return GameEngine.cellColor(row, col);
-}
-```
-
-所有游戏逻辑（当前方块优先级、游戏结束检查、锁定方块颜色映射）封装在 `GameEngine::cellColor()` 中。幽灵层同理使用 `ghostVisible()` + `ghostColor()`。每个方块带有 4 个子 `Rectangle`（高光 + 阴影），实现 3D 立体效果。
-
-### 音频引擎 (`AudioEngine`)
-
-**程序化 PCM 合成——无外部音频文件。**
-
-| 组件 | 技术 |
-|------|------|
-| 格式 | 44.1kHz, 16-bit, 单声道 |
-| 音效波形 | 方波 + 正弦混合，快速包络衰减 |
-| BGM 波形 | 旋律：方波；低音：三角波 |
-| 播放 | `QAudioSink` + `QBuffer` |
-| 连接管理 | `Qt::SingleShotConnection` 防止累积 |
-
-**BGM 生命周期管理：**
-
-```
-startMusic()     → m_musicPlaying=true, startBGMPlayback()
-pauseMusic()     → m_audioSink->suspend()    (保留播放位置)
-resumeMusic()    → m_audioSink->resume()     (断点续播)
-playBuffer(sfx)  → m_audioSink->stop()       (打断 BGM)
-                 → 播放 SFX
-                 → QTimer::singleShot(50ms)  (SFX 结束后延迟恢复 BGM)
-stopMusic()      → m_musicPlaying=false, m_audioSink->stop()
-```
-
-暂停/继续使用 `suspend()`/`resume()` 而非 `stop()`/`start()`，BGM 从断点续播不间断。SFX 中断后通过 50ms 延迟定时器恢复——快速连续音效时只执行最后一次恢复。
-
-### 窗口 UI (`Main.qml`)
-
-**无边框窗口 + 浮动按钮 + 全窗口拖拽。**
-
-```
-z 层级 (顶 → 底)：
-  z:10  → 关闭/最小化浮动按钮  (hover 150ms 淡入)
-  z:1   → GamePage             (开始/暂停按钮、棋盘)
-  z:0   → 全窗口拖拽 MouseArea  (空白区域 startSystemMove)
-  z:0   → BackgroundEffect     (粒子动画背景)
-```
-
-| 特性 | 实现 |
-|------|------|
-| 无边框 | `flags: Qt.FramelessWindowHint \| Qt.Window` |
-| 关闭按钮 | 右上角，橘红 (`#e81123`)，hover 淡入，leave 淡出 |
-| 最小化按钮 | 关闭按钮左侧，半透明，hover 淡入，leave 淡出 |
-| 窗口拖拽 | 全窗口 MouseArea (z:0)，空白区域 `startSystemMove()` |
-| 键盘焦点 | `Component.onCompleted: contentItem.forceActiveFocus()` |
-
----
-
-## 游戏控制
-
-| 按键 | 操作 |
-|------|------|
-| `↓` / `J` | 下移 (软降 +1 分/行) |
-| `←` / `H` | 左移 |
-| `→` / `L` | 右移 |
-| `Space` | 顺时针旋转 (+ 8 位墙踢) |
-| `Enter` | 硬降 (+2 分/行) / 开始游戏 |
-| `P` | 暂停 / 继续 |
-| `M` | 切换背景音乐 |
-
----
-
-## 游戏机制
-
-### 方块类型
-
-| 索引 | 类型 | 尺寸 | 颜色 |
-|------|------|------|------|
-| 0 | I | 4×4 | `#00f0f0` 青色 |
-| 1 | O | 2×2 | `#f0f000` 黄色 |
-| 2 | T | 3×3 | `#a000f0` 紫色 |
-| 3 | S | 3×3 | `#00f000` 绿色 |
-| 4 | Z | 3×3 | `#f00000` 红色 |
-| 5 | J | 3×3 | `#0000f0` 蓝色 |
-| 6 | L | 3×3 | `#f0a000` 橙色 |
-
-I 方块从 y=-1 生成（第 0 行以上）。
-
-### 速度曲线
-
-| 等级 | 间隔 | 等级 | 间隔 |
-|------|------|------|------|
-| 1 | 800ms | 6 | 380ms |
-| 2 | 720ms | 7 | 290ms |
-| 3 | 630ms | 8 | 200ms |
-| 4 | 550ms | 9 | 140ms |
-| 5 | 470ms | 10-15 | 100→40ms |
-
-每消除 10 行等级 +1，最高 15 级。
+右侧「关卡进度」显示当前等级进度、全程 150 行总进度和「再消 N 行晋级 / 通关」提示；通关后出现「远征完成」结算，不再生成新方块。
 
 ### 计分
 
-| 消行数 | 基础分 |
-|--------|--------|
-| 1 | 100 |
-| 2 | 300 |
-| 3 | 500 |
-| 4 (Tetris) | 800 |
+| 一次消除行数 | 基础分 × 当前等级 |
+|---|---|
+| 1 / 2 / 3 / 4（TETRIS） | 100 / 300 / 500 / 800 |
 
-最终得分 = 基础分 × 当前等级。软降每格 +1，硬降每格 +2。
+- 连续消行（Combo）：每次 +`50 × 连击数 × 等级`；
+- Back-to-Back TETRIS：连续两次四行消除，后一次再 ×1.5（即额外 +400 × 等级）；
+- 软降每格 +1，硬降每格 +2；消行使用落子瞬间的等级结算；
+- 最高分通过 `QSettings` 持久化（`HKCU\Software\YidaoYun\TetrisGame`）。
 
----
-
-## 双实现模式
-
-项目包含两个功能相同的实现：
-
-| 实现 | 入口 | 渲染 | 音频 |
-|------|------|------|------|
-| Qt / C++ | `main.cpp` → QML | Rectangle + Repeater | C++ `QAudioSink` |
-| 浏览器 | `index.html` | HTML Canvas 2D | Web Audio API |
-
-两者共享**完全相同的游戏逻辑**——方块形状、墙踢、计分公式、7-bag 随机算法、速度等级、幽灵方块计算。HTML 版本无需编译，可直接打开运行，适合逻辑原型设计。
+难度参数集中在 [TetrisCore.h](src/TetrisCore.h) 的常量与 [TetrisCore.cpp](src/TetrisCore.cpp) 的 `kGravityMs` 表，调整时请同步更新规则测试。
 
 ---
 
-## 关键设计决策
+## 音效与三首经典主题
 
-### Qt 6.8 qmlcachegen 限制及应对
+所有声音都由 [PcmSynth.cpp](src/PcmSynth.cpp) 生成 16-bit / 44.1 kHz PCM，**不依赖任何音频资源文件**。最终以立体声 16-bit 输出到**一个 `QAudioSink`**，由一个自定义 `QIODevice` 做混音：
 
-| 问题 | 影响范围 | 解决方案 |
-|------|----------|----------|
-| Canvas `onPaint` 不触发 | 游戏棋盘不可见 | 原生 `Rectangle` + `Repeater` 替代 Canvas |
-| 嵌套 `QVariantList` 访问失败 | `board[r][c]` 返回错误值 | 逐格 `Q_INVOKABLE int` 访问器 |
-| QML 绑定不追踪 `Q_INVOKABLE` 依赖 | 状态变化不重绘 | `stateRevision` Q_PROPERTY 强制重算 |
-| `;` 作为属性分隔符 | 编译错误 | 所有属性独立成行 (QTP0004 已禁用) |
+- 背景音乐按样本游标无缝循环；
+- 音效进入独立 voice 队列，最多叠加 8 个 voice，**不会停掉或重启 BGM**；
+- 暂停时只是停止喂入音乐层，游标保留；若当时有消行音效仍在收尾，它不会被截断。
 
-### 性能考量
+### 可切换主题
 
-- **400 个 Rectangle** (200 主层 + 200 幽灵层)：每个 `stateChanged` 周期内 400 次绑定重算 + ~600 次 C++ 方法调用。在 30fps 下约每秒 12,000 次调用——桌面平台完全可忽略不计。
-- 原生 QML Rectangle 的 GPU 合成比 Canvas 2D 软件光栅化性能更优。
-- 单格访问器（`boardCell` 等）只进行基本边界检查 + 数组索引，开销极小。
+| 编号 | 名称 | 说明 |
+|---|---|---|
+| A | 货郎（Korobeiniki） | 最经典的俄罗斯方块主题，A-A-B-A 四段循环，25% 脉冲波主旋律 + 三角波低音 |
+| B | 三套车（Troika） | A-B-C 三段，50% 方波主旋律，三连音细节 |
+| C | 卡林卡（Kalinka） | 150 BPM 轻快副歌 ×2 + 高音收束，E 小调 |
+
+三首均取自**公版俄罗斯民谣旋律**，由本项目重新编曲、合成；界面顶部可直接点击切换（也支持 `1/2/3`）。选择与音量都会持久化。
+
+### 芯片音效
+
+`旋转` 双音上滑、`暂存` 三连音、`锁定` 低音 tick、`硬降` 三连低音锤击、`单/双/三/四行消除` 递进琶音（四行为 9 音 TETRIS 小号角）、`升级` 七音上行、`游戏结束` 下行动机、`通关` 方波胜利号角。所有素材在 `AudioEngine` 构造时一次性预渲染，事件触发时零合成开销。
+
+### 音量
+
+- `BGM` / `SFX` 两条滑杆分别控制两路增益（0–100%，默认 BGM 70% / SFX 90%），点击、拖动或滚轮修改，实时作用于正在播放的混音；
+- `BGM` / `SFX` 胶囊按钮（或 `M`）仍可独立静音 / 恢复；
+- 音量与主题选择写入 `QSettings`，下次启动恢复。
 
 ---
 
-## 重构历程 / Refactoring Journey
+## 性能重构
 
-### 第一阶段：Canvas → Rectangle
+| 热点 | 旧实现 | 新实现 |
+|---|---|---|
+| 棋盘 | 主层/幽灵层各 200 个 `Rectangle`，每格 4 个高光/阴影子矩形 + QML 绑定，每次状态变化逐格调 C++ | **1 个 `BoardView`（`QQuickPaintedItem`）**，`paint()` 一次遍历绘制 200 格、圆角高光、幽灵与消行流光 |
+| 幽灵位置 | 每个幽灵格各自调用 `ghostY()`，一次刷新算 200 遍 | 每帧只算 **1 次**，绘制时复用 |
+| 预览 | Canvas + 50ms 重复定时器 + QML 形状遍历 + 嵌套 `QVariantList` | C++ 自绘 `PiecePreviewView`，只在 `previewChanged` 重绘 |
+| 背景 | Canvas `requestPaint()` 自循环，每帧创建渐变、遍历 80 星 + 6 漂浮块 | C++ 静态 `BackdropView`，**无定时器、无每帧 JS** |
+| 规则状态 | 嵌套 `QList<QList<int>>`，矩阵旋转逐帧分配临时结构 | `std::array<uint8_t, 200>`、4×4 位掩码查表、整型计分、栈上事件 |
+| QML 计算 | 大量逐格颜色 / 透明度绑定、`stateRevision` 强制重算 | **0 个逐格绑定、0 个 Canvas**；文字和进度值在 C++ 预格式化，QML 只绑定展示 |
+| 帧驱动 | 固定重力 `QTimer` + 独立输入处理 | 仅 Playing 时运行单个 16 ms 精度定时器；`advance(ms)` 统一处理重力、DAS/ARR、软降、锁定；暂停停止计时 |
+| 音频 | 每次音效即时合成；单个 sink 被 BGM/SFX 来回 stop/start，音效会打断音乐 | 启动时预渲染；BGM 与 SFX 在样本级混音，互不打断 |
 
-原始设计使用 QML `Canvas` Context2D 渲染棋盘。Qt 6.8 qmlcachegen 存在编译器级缺陷：`onPaint` 完全不触发（无论 `requestPaint()` 自循环、Timer 还是信号连接均失败）。
-
-**方案：** 用 400 个原生 QML `Rectangle`（`Repeater` 两层：主层 200 + 幽灵层 200）替代 Canvas。QML 绑定系统自动响应 C++ `stateChanged` 信号，无需手动触发重绘。
-
-### 第二阶段：QVariantList → 逐格 int 访问器
-
-Canvas 方案失败后，QML 通过 `QVariantList` 属性（`boardData`、`currentPieceShape`）读取游戏状态。qmlcachegen 编译的 QML JavaScript 无法可靠访问嵌套 `QVariantList`（`board[r][c]`、`shape[r][c]` 静默返回错误值）。
-
-**方案：** 新增 `Q_INVOKABLE int boardCell(row, col)` 等逐格方法，返回单个 `int`。新增 `stateRevision` 计数器 `Q_PROPERTY`——所有绑定首行读取它以强制重算（因 QML 绑定系统无法追踪 `Q_INVOKABLE` 方法的内部依赖）。
-
-### 第三阶段：QML JS 现代化
-
-将全部 QML JavaScript 代码中的 `var` 替换为 `const`/`let`：
-
-| 文件 | 变更 | 说明 |
-|------|------|------|
-| `NextPiecePreview.qml` | 12 处 | `onPaint` 循环 + `drawBlock` 函数 |
-| `BackgroundEffect.qml` | 20+ 处 | 粒子初始化 + `onPaint` 双循环渲染 |
-| `GameBoard.qml` | 1 处 | `boardCell()` 返回值 |
-
-### 第四阶段：逻辑下沉 C++
-
-QML 绑定中包含游戏条件判断（当前方块优先级、游戏结束状态、幽灵位置计算）和重复 C++ 调用（`pieceColor()` 每帧被调用 ~400 次）。
-
-**方案：** 新增三个 C++ 高层渲染方法，封装全部游戏逻辑：
-
-```cpp
-// 一个调用返回最终颜色（处理当前方块 > 锁定方块优先级）
-Q_INVOKABLE QString cellColor(int row, int col) const;
-
-// 一个调用返回幽灵可见性（处理幽灵位置 + 游戏结束状态）
-Q_INVOKABLE bool ghostVisible(int row, int col) const;
-
-// 一个调用返回幽灵颜色（缓存，全层复用）
-Q_INVOKABLE QString ghostColor() const;
-```
-
-**Before → After（GameBoard.qml 主层）：**
+**实测**（本机 Release，MSVC 2022，5,004,487 次 `TetrisCore::advance(16ms)`）：
 
 ```
-// 重构前：6 行 QML JS，3 种 C++ 方法，双层条件判断
-color: {
-    GameEngine.stateRevision;
-    if (GameEngine.currentPieceCell(row, col) !== 0 && !GameEngine.gameOver)
-        return GameEngine.pieceColor(GameEngine.currentPieceType);
-    const bv = GameEngine.boardCell(row, col);
-    if (bv !== 0) return GameEngine.pieceColor(bv - 1);
-    return "transparent";
-}
-
-// 重构后：1 个 C++ 调用，零 QML 条件逻辑
-color: {
-    GameEngine.stateRevision;
-    return GameEngine.cellColor(row, col);
-}
+TetrisCore::advance benchmark: 5004487 ticks in 0.119 s = 42.08 M ticks/s (747 runs, 8178 locks)
 ```
 
-### 最终架构原则
+复测：`.\out\build\Release\tetris_benchmark.exe`（也会被 CTest 运行，标记为 `benchmark`）。
+
+---
+
+## 测试
+
+```powershell
+ctest --test-dir out/build -C Release --output-on-failure
+```
+
+三个 CTest 条目全部通过：
+
+1. **`tetris_rules_and_synth`**（[test_tetris.cpp](tests/test_tetris.cpp)）— 规则与 PCM：
+   - 7-bag 公平性与固定种子可复现、SRS 形状位掩码完整表、I/T 地板墙踢、O 不旋转；
+   - 单 / 双 / 三 / TETRIS 消行计分、连击、B2B、升级阈值、第 150 行通关后停止生成；
+   - 硬降 / 软降计分、DAS/ARR、500ms 锁定延迟、HOLD 交换与落子后解锁；
+   - 暂停冻结与释放输入、碰撞生成 GameOver、GameOver 后所有操作失效；
+   - PCM 长度、静音、过载钳位、四种波形互异且确定性、音乐混音能量与峰值余量。
+2. **`tetris_qml_bridge`**（[test_engine.cpp](tests/test_engine.cpp)）— `GameEngine`：
+   - Ready 初始化、展示字符串与确认弹层状态；
+   - 主按钮「暂停 → 继续」不重开棋局（回归测试）；
+   - 开局 / 硬降的 `boardChanged / previewChanged / scoreChanged` 信号；
+   - 真实 QTimer 驱动重力前进。
+3. **`tetris_core_benchmark`**（[benchmark_tetris.cpp](tests/benchmark_tetris.cpp)）— 固定种子吞吐基准，防止核心规则出现数量级回归。
+
+另外，`--smoke-test` 会加载完整 QML 窗口并收集 `QQmlApplicationEngine::warnings`，任何 QML 警告都会使退出码非零；本次提交前已用 `--smoke-test --screenshot` 验证。
+
+---
+
+## 项目结构
+
+```text
+TetrisGame/
+├── main.cpp                     # 应用入口、音频事件接线、单例/Type 注册、smoke/screenshot
+├── CMakeLists.txt               # C++20 核心库 + Qt 应用 + CTest
+├── cmake/                       # 编译选项、windeployqt、安装规则
+├── src/
+│   ├── TetrisCore.h / .cpp      # 纯 C++20 规则核心（无 Qt 依赖，可确定性测试）
+│   ├── PcmSynth.h / .cpp        # 纯 C++ PCM 合成器（无 Qt 依赖）
+│   ├── GameEngine.h / .cpp      # Qt 对象适配：帧时钟、数值/展示字符串、事件信号
+│   ├── AudioEngine.h / .cpp     # 三首 BGM、SFX、单流混音、音量/主题持久化
+│   └── RenderViews.h / .cpp     # BoardView / PiecePreviewView / BackdropView
+├── qml/
+│   ├── Main.qml                 # 无边框窗口、焦点、按键生命周期、窗口按钮
+│   ├── pages/GamePage.qml       # 三栏布局、Toast、整体装配
+│   ├── basic/TetrisConfig.qml   # 设计令牌（颜色 / 字体 / 尺寸）
+│   └── components/              # 卡片、按钮、滑杆、主题选择、各面板、覆盖层
+├── tests/                       # QtTest 规则/合成器/桥接测试 + benchmark
+└── docs/screenshots/            # 最新界面截图
+```
+
+### 分层原则
 
 ```
-┌─────────────────────────────────────────┐
-│  C++ GameEngine                         │
-│  · 全部游戏状态和逻辑                      │
-│  · 高层渲染方法 (cellColor 等)             │
-│  · stateRevision 变更通知                 │
-└──────────┬──────────────────────────────┘
-           │ Q_PROPERTY / Q_INVOKABLE
-           ▼
-┌─────────────────────────────────────────┐
-│  QML GameBoard                          │
-│  · 400 个 Rectangle (Repeater)           │
-│  · 每个绑定 = 1 行 C++ 调用 + stateRevision│
-│  · 零游戏逻辑、零条件判断                   │
-└─────────────────────────────────────────┘
+┌────────────────────────────────────────────────────────────┐
+│ TetrisCore (纯 C++)                                        │
+│  棋盘 / 7-bag / SRS / HOLD / 锁定 / 计分 / 关卡 / 通关       │
+└───────────────▲──────────────────────────────┬─────────────┘
+                │ advance(ms) / 输入            │ 事件
+┌───────────────┴──────────────────────────────▼─────────────┐
+│ GameEngine (Qt Core)                                       │
+│  16ms 帧时钟 / 事件派发 / 展示字符串 / QSettings 最高分      │
+└───────┬─────────────────────┬────────────────┬─────────────┘
+        │ boardChanged 等      │ 音频事件        │ 属性 / 展示字符串
+┌───────▼────────────┐ ┌──────▼──────────┐ ┌───▼─────────────┐
+│ RenderViews (C++)  │ │ AudioEngine (C++)│ │ QML (布局/交互)  │
+│ Board / Preview    │ │ 单 sink 混音      │ │ 卡片/按钮/滑杆    │
+└────────────────────┘ └─────────────────┘ └─────────────────┘
 ```
+
+- **不再使用 `stateRevision` 逐格强制重算**：棋盘只在 `boardChanged` 时重绘，预览只在 `previewChanged` 时重绘；分数、等级、进度分别用独立信号，避免无关绑定一起失效。
+- QML 通过 `qmlRegisterSingletonInstance("GameBackend", 1, 0, ...)` 访问 C++ 对象，不依赖 `setContextProperty`。
+- `TetrisCore` 与 `PcmSynth` 为零 Qt 依赖静态库，因此测试可在毫秒级跑完，也方便未来复用到其它前端。
+- 旧的 `index.html` 浏览器原型已移除：规则/界面已全面演进，保留一份不同步的实现只会误导使用者。
+- 构建产物不再入库：`.gitignore` 忽略 `out/`、`build/`、`artifacts/` 等目录，旧 `build/` 的跟踪缓存已清理。
 
 ---
 
 ## 许可
 
-MIT License — Copyright (c) 2026
+MIT License — Copyright (c) 2026 lsqyling

@@ -1,159 +1,156 @@
 #ifndef GAMEENGINE_H
 #define GAMEENGINE_H
 
-#include <QObject>
-#include <QTimer>
-#include <QVariantList>
-#include <QStringList>
-#include <QList>
-#include <QPoint>
+#include "TetrisCore.h"
 
-// ============================================================
-//  GameEngine — 俄罗斯方块游戏逻辑核心 / Core game logic
-//
-//  负责：棋盘状态、碰撞检测、7-bag 随机、墙踢旋转、
-//        消行计分、重力定时器
-//  Responsibilities: board state, collision, 7-bag random,
-//        wall kicks, line clearing, scoring, gravity timer
-// ============================================================
+#include <QElapsedTimer>
+#include <QList>
+#include <QObject>
+#include <QString>
+
+class QTimer;
+
+// QML-facing adapter around the pure TetrisCore. It owns the high-resolution
+// frame clock, turns rules events into presentation/audio signals, and exposes
+// ready-made display strings so QML stays declarative and computation-light.
 class GameEngine : public QObject
 {
     Q_OBJECT
 
-    // --- QML 可读属性 / Read-only properties consumed by QML ---
-    Q_PROPERTY(int          score       READ score       NOTIFY stateChanged)
-    Q_PROPERTY(int          level       READ level       NOTIFY stateChanged)
-    Q_PROPERTY(int          lines       READ lines       NOTIFY stateChanged)
-    Q_PROPERTY(bool         gameRunning READ gameRunning NOTIFY stateChanged)
-    Q_PROPERTY(bool         gameOver    READ gameOver    NOTIFY stateChanged)
-    Q_PROPERTY(bool         paused      READ paused      NOTIFY stateChanged)
-    Q_PROPERTY(QVariantList boardData   READ boardData   NOTIFY stateChanged)
-    Q_PROPERTY(int          nextPieceType READ nextPieceType NOTIFY stateChanged)
-    Q_PROPERTY(int          currentPieceType READ currentPieceType NOTIFY stateChanged)
-    Q_PROPERTY(int          currentPieceX   READ currentPieceX   NOTIFY stateChanged)
-    Q_PROPERTY(int          currentPieceY   READ currentPieceY   NOTIFY stateChanged)
-    Q_PROPERTY(int          ghostY          READ ghostY          NOTIFY stateChanged)
-    Q_PROPERTY(QVariantList currentPieceShape READ currentPieceShape NOTIFY stateChanged)
-    // 状态修订计数器——QML 绑定读取它以强制在每次状态变更时重算
-    // Revision counter — read by QML bindings to force re-evaluation
-    Q_PROPERTY(int          stateRevision READ stateRevision NOTIFY stateChanged)
+    Q_PROPERTY(int score READ score NOTIFY scoreChanged)
+    Q_PROPERTY(int bestScore READ bestScore NOTIFY bestScoreChanged)
+    Q_PROPERTY(int level READ level NOTIFY levelChanged)
+    Q_PROPERTY(int lines READ lines NOTIFY linesChanged)
+    Q_PROPERTY(int goalLines READ goalLines CONSTANT)
+    Q_PROPERTY(double levelProgress READ levelProgress NOTIFY progressChanged)
+    Q_PROPERTY(double totalProgress READ totalProgress NOTIFY progressChanged)
+    Q_PROPERTY(int gravityMs READ gravityMs NOTIFY levelChanged)
+    Q_PROPERTY(QString levelDisplay READ levelDisplay NOTIFY levelChanged)
+    Q_PROPERTY(QString levelStageDisplay READ levelStageDisplay NOTIFY levelChanged)
+    Q_PROPERTY(QString linesCountDisplay READ linesCountDisplay NOTIFY linesChanged)
+    Q_PROPERTY(QString linesGoalDisplay READ linesGoalDisplay NOTIFY linesChanged)
+    Q_PROPERTY(QString speedDisplay READ speedDisplay NOTIFY levelChanged)
+    Q_PROPERTY(QString speedValue READ speedValue NOTIFY levelChanged)
+    Q_PROPERTY(QString goalHint READ goalHint NOTIFY progressChanged)
 
-    // --- 常量 / Constants (never change) ---
-    Q_PROPERTY(int cols READ cols CONSTANT)
-    Q_PROPERTY(int rows READ rows CONSTANT)
-    Q_PROPERTY(int blockSize READ blockSize CONSTANT)
-    Q_PROPERTY(QStringList pieceColors READ pieceColors CONSTANT)
+    Q_PROPERTY(int phase READ phaseInt NOTIFY phaseChanged)
+    Q_PROPERTY(bool ready READ ready NOTIFY phaseChanged)
+    Q_PROPERTY(bool playing READ playing NOTIFY phaseChanged)
+    Q_PROPERTY(bool paused READ paused NOTIFY phaseChanged)
+    Q_PROPERTY(bool gameOver READ gameOver NOTIFY phaseChanged)
+    Q_PROPERTY(bool gameWon READ gameWon NOTIFY phaseChanged)
+    Q_PROPERTY(int overlay READ overlay NOTIFY phaseChanged)
+    Q_PROPERTY(QString primaryLabel READ primaryLabel NOTIFY phaseChanged)
+    Q_PROPERTY(QString overlayBadge READ overlayBadge NOTIFY phaseChanged)
+    Q_PROPERTY(QString overlayTitle READ overlayTitle NOTIFY phaseChanged)
+    Q_PROPERTY(QString overlaySubtitle READ overlaySubtitle NOTIFY phaseChanged)
+    Q_PROPERTY(QString overlayKeyboardHint READ overlayKeyboardHint NOTIFY phaseChanged)
+
+    Q_PROPERTY(QString notice READ notice NOTIFY noticeChanged)
+    Q_PROPERTY(int noticeKind READ noticeKind NOTIFY noticeChanged)
 
 public:
+    enum Phase { Ready = 0, Playing = 1, Paused = 2, GameOver = 3, Won = 4 };
+    Q_ENUM(Phase)
+
     explicit GameEngine(QObject *parent = nullptr);
-    ~GameEngine() override = default;
+    ~GameEngine() override;
 
-    // ---- 属性 getter / Property getters ----
-    int          score()            const { return m_score; }
-    int          level()            const { return m_level; }
-    int          lines()            const { return m_lines; }
-    bool         gameRunning()      const { return m_gameRunning; }
-    bool         gameOver()         const { return m_gameOver; }
-    bool         paused()           const { return m_paused; }
-    QVariantList boardData()        const;
-    int          nextPieceType()    const { return m_nextPieceType; }
-    int          currentPieceType() const;
-    int          currentPieceX()    const;
-    int          currentPieceY()    const;
-    int          ghostY()           const;
-    QVariantList currentPieceShape() const;
-    int          stateRevision()    const { return m_stateRevision; }
+    int score() const { return m_core.score(); }
+    int bestScore() const { return m_bestScore; }
+    int level() const { return m_core.level(); }
+    int lines() const { return m_core.lines(); }
+    int goalLines() const { return tetris::TetrisCore::GoalLines; }
+    double levelProgress() const { return m_core.levelProgress(); }
+    double totalProgress() const { return m_core.totalProgress(); }
+    int gravityMs() const { return m_core.gravityMs(); }
 
-    // 常量 / Constants
-    int          cols()       const { return COLS; }
-    int          rows()       const { return ROWS; }
-    int          blockSize()  const { return BLOCK_SIZE; }
-    QStringList  pieceColors() const { return s_pieceColors; }
+    QString levelDisplay() const;
+    QString levelStageDisplay() const;
+    QString linesCountDisplay() const;
+    QString linesGoalDisplay() const;
+    QString speedDisplay() const;
+    QString speedValue() const;
+    QString goalHint() const;
 
-    // ---- QML 可调用方法 / Invokable (called from QML) ----
+    Phase phase() const { return static_cast<Phase>(static_cast<int>(m_core.phase())); }
+    int phaseInt() const { return static_cast<int>(phase()); }
+    bool ready() const { return phase() == Ready; }
+    bool playing() const { return phase() == Playing; }
+    bool paused() const { return phase() == Paused; }
+    bool gameOver() const { return phase() == GameOver; }
+    bool gameWon() const { return phase() == Won; }
+    int overlay() const;
+    QString primaryLabel() const;
+    QString overlayBadge() const;
+    QString overlayTitle() const;
+    QString overlaySubtitle() const;
+    QString overlayKeyboardHint() const;
+
+    QString notice() const { return m_notice; }
+    int noticeKind() const { return m_noticeKind; }
+
+    const tetris::TetrisCore &core() const { return m_core; }
+
     Q_INVOKABLE void startGame();
-    Q_INVOKABLE void restartGame();
-    Q_INVOKABLE void moveLeft();
-    Q_INVOKABLE void moveRight();
-    Q_INVOKABLE void moveDown();
-    Q_INVOKABLE void rotatePiece();
-    Q_INVOKABLE void hardDrop();
+    Q_INVOKABLE void restartGame() { startGame(); }
+    Q_INVOKABLE void primaryAction();
     Q_INVOKABLE void togglePause();
-
-    // 单格渲染——所有游戏逻辑在 C++ 中完成，QML 仅读取最终颜色
-    // Per-cell rendering — all game logic in C++, QML just reads final colour
-    Q_INVOKABLE QString cellColor(int row, int col) const;
-    Q_INVOKABLE bool    ghostVisible(int row, int col) const;
-    Q_INVOKABLE QString ghostColor() const;
-
-    // 底层工具（供其他 QML 组件使用）/ Low-level utilities (for other QML)
-    Q_INVOKABLE QString pieceColor(int type) const;
-    Q_INVOKABLE QVariantList pieceShape(int type) const;
-    Q_INVOKABLE int boardCell(int row, int col) const;
-    Q_INVOKABLE int currentPieceCell(int row, int col) const;
-    Q_INVOKABLE int ghostCell(int row, int col) const;
+    Q_INVOKABLE void rotateClockwise();
+    Q_INVOKABLE void rotateCounterClockwise();
+    Q_INVOKABLE void rotatePiece() { rotateClockwise(); } // legacy shortcut
+    Q_INVOKABLE void hardDrop();
+    Q_INVOKABLE void holdPiece();
+    Q_INVOKABLE void setLeftHeld(bool held);
+    Q_INVOKABLE void setRightHeld(bool held);
+    Q_INVOKABLE void setSoftDropHeld(bool held);
+    Q_INVOKABLE void releaseAllInputs();
 
 signals:
-    // 任何游戏状态属性变化时发出 / Emitted on any state change
-    void stateChanged();
-    // 消行时发出（用于闪烁动画）/ Emitted when lines cleared (flash anim)
-    void linesCleared(int count);
+    void scoreChanged();
+    void bestScoreChanged();
+    void levelChanged();
+    void linesChanged();
+    void progressChanged();
+    void phaseChanged();
+    void noticeChanged();
+    void boardChanged();
+    void previewChanged();
+
+    void linesCleared(int count, const QList<int> &rows);
+    void pieceRotated();
+    void pieceLocked();
+    void hardDropped();
+    void pieceHeld();
+    void levelUp(int level);
+    void gameOverReached();
+    void victoryReached();
 
 private slots:
-    void tick();
+    void onFrameTick();
+    void onNoticeTimeout();
 
 private:
-    // ---- 常量 / Constants ----
-    static constexpr int COLS       = 10;
-    static constexpr int ROWS       = 20;
-    static constexpr int BLOCK_SIZE = 30;
+    void drainCoreEvents();
+    void refreshProperties(bool boardDirty, bool previewDirty);
+    void showNotice(const QString &text, int kind);
+    void clearNotice();
+    void loadBestScore();
+    void saveBestScore() const;
 
-    // 方块颜色（按类型索引 0-6）/ Piece colours indexable by type
-    static const QStringList s_pieceColors;
-    // 等级速度（重力间隔 ms）/ Level speeds (gravity interval ms)
-    static const QList<int>  s_levelSpeeds;
-    // 方块形状 [类型][行][列] (0/1) / Piece shapes: [type][row][col]
-    static const QList<QList<QList<int>>> s_pieceShapes;
+    tetris::TetrisCore m_core;
+    QTimer *m_frameTimer = nullptr;
+    QElapsedTimer m_frameClock;
+    QTimer *m_noticeTimer = nullptr;
 
-    // ---- 内部状态 / Internal state ----
-    QList<QList<int>> m_board;       // [行][列] 0=空, 1-7=类型+1
-    int               m_score   = 0;
-    int               m_level   = 1;
-    int               m_lines   = 0;
-    int               m_stateRevision = 0;
-    bool              m_gameRunning = false;
-    bool              m_gameOver    = false;
-    bool              m_paused      = false;
+    int m_cachedScore = 0;
+    int m_cachedLevel = 1;
+    int m_cachedLines = 0;
+    int m_cachedPhase = 0;
+    int m_bestScore = 0;
 
-    // 当前下落中的方块 / Current falling piece
-    struct Piece {
-        int               type{-1};  // 0-6
-        QList<QList<int>> shape;       // 2-D 0/1 矩阵
-        int               x{0},  y{0};
-    };
-    Piece             m_currentPiece;
-    int               m_nextPieceType = 0;
-
-    // 7-bag 随机队列 / 7-bag randomiser
-    QList<int>        m_bag;
-
-    // 重力定时器 / Gravity timer
-    QTimer           *m_timer = nullptr;
-
-    // ---- 辅助方法 / Helpers ----
-    void          initBoard();
-    void          shuffleBag();
-    int           drawType();
-    void          spawnPiece();
-    bool          checkCollision(const QList<QList<int>> &shape,
-                                 int x, int y) const;
-    void          lockPiece();
-    void          clearLines();
-    int           computeGhostY() const;
-    void          startTimer();
-    void          stopTimer();
-    void          updateTimer();
-    void          notifyAll();        // emit stateChanged
+    QString m_notice;
+    int m_noticeKind = 0;
 };
 
 #endif // GAMEENGINE_H
