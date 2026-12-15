@@ -44,6 +44,8 @@ cmake --build out/build --config Release
 ctest --test-dir out/build -C Release --output-on-failure
 ```
 
+> 上面的 `out/build` 使用 **Visual Studio** 生成器，不会生成 `compile_commands.json`。需要 Neovim / clangd 索引时请按下面的 Ninja 目录单独配置一次。
+
 - 只想构建、不部署运行时：配置时加 `-DTETRIS_DEPLOY_QT_RUNTIME=OFF`。
 - 命令行冒烟 / 截图验证：
 
@@ -58,7 +60,7 @@ $env:TETRIS_QA_VOLUME = "0.02"
 .\out\build\Release\TetrisGame.exe
 ```
 
-### Neovim / clangd 索引
+### Neovim / clangd 索引（compile_commands.json）
 
 [CMakeLists.txt](CMakeLists.txt) 已设置 `CMAKE_EXPORT_COMPILE_COMMANDS=ON`，使用 **Ninja**（或 Makefile）生成器配置时会自动在构建目录生成 `compile_commands.json`，无需手动传 `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`。Visual Studio 生成器不支持该文件，需要 clangd 索引时请使用独立的 Ninja 目录：
 
@@ -71,6 +73,8 @@ cmake --build out/nvim-build
 ```
 
 仓库中的 [.clangd](.clangd) 指向 `out/nvim-build` 的编译数据库。clangd 会据此在后台建立并缓存项目索引；之后用 Neovim 打开 C++ 文件即可使用 `gd` 定义跳转、`gr` 引用列表、`K` 悬浮文档和补全。已有 Neovim 会话时执行 `:LspRestart` 重新加载；以后新增源文件或改 CMake 后，重新运行 `cmake --build out/nvim-build` 即可刷新编译数据库。
+
+构建完成后，编译数据库位于 `out/nvim-build/compile_commands.json`（启用测试时约 50 个条目，包含应用、核心库、测试和 Qt 生成文件）。在项目根目录用 Neovim 打开任意 C++ 文件后，可用 `:LspInfo` 确认 clangd 已挂载，或在 `src/GameEngine.cpp` 中把光标放到 `begin` 上按 `gd` 验证跨文件跳转。
 
 ---
 
@@ -213,6 +217,7 @@ ctest --test-dir out/build -C Release --output-on-failure
 
 ```text
 TetrisGame/
+├── .clangd                      # clangd / Neovim 使用的 Ninja 编译数据库位置
 ├── main.cpp                     # 应用入口、音频事件接线、单例/Type 注册、smoke/screenshot
 ├── CMakeLists.txt               # C++20 核心库 + Qt 应用 + CTest
 ├── cmake/                       # 编译选项、windeployqt、安装规则
