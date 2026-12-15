@@ -1,1 +1,0 @@
-D:\dev\workspace\yidaoyun\TetrisGame\build\TetrisConfig_resources_2.dir\Release\TetrisConfig_resources_2.lib

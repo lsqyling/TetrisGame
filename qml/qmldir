@@ -1,9 +1,17 @@
 module TetrisGame
 Main 1.0 Main.qml
-BackgroundEffect 1.0 components/BackgroundEffect.qml
-GameBoard 1.0 components/GameBoard.qml
+SurfaceCard 1.0 components/SurfaceCard.qml
 GameButton 1.0 components/GameButton.qml
+AudioToggle 1.0 components/AudioToggle.qml
+VolumeSlider 1.0 components/VolumeSlider.qml
+TrackSelector 1.0 components/TrackSelector.qml
 KeyLabel 1.0 components/KeyLabel.qml
-NextPiecePreview 1.0 components/NextPiecePreview.qml
-ScorePanel 1.0 components/ScorePanel.qml
+NextPanel 1.0 components/NextPanel.qml
+HoldPanel 1.0 components/HoldPanel.qml
+ControlsGuide 1.0 components/ControlsGuide.qml
+StatsPanel 1.0 components/StatsPanel.qml
+ProgressPanel 1.0 components/ProgressPanel.qml
+ActionPanel 1.0 components/ActionPanel.qml
+PlayOverlay 1.0 components/PlayOverlay.qml
+WindowButton 1.0 components/WindowButton.qml
 GamePage 1.0 pages/GamePage.qml
