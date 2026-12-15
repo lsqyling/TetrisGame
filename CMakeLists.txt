@@ -6,6 +6,11 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 
+# Export compile_commands.json in the build directory for clangd/Neovim.
+# Supported by the Ninja and Makefile generators; the Visual Studio generator
+# ignores this setting, so use a Ninja build directory for indexing.
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+
 # Convenience fallback for this workstation; any Qt 6.8+ kit can be passed with
 # -DCMAKE_PREFIX_PATH=... instead.
 if(NOT DEFINED CMAKE_PREFIX_PATH AND EXISTS "D:/dev/tools/Qt/6.8.3/msvc2022_64")

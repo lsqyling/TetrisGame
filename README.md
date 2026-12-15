@@ -58,6 +58,20 @@ $env:TETRIS_QA_VOLUME = "0.02"
 .\out\build\Release\TetrisGame.exe
 ```
 
+### Neovim / clangd 索引
+
+[CMakeLists.txt](CMakeLists.txt) 已设置 `CMAKE_EXPORT_COMPILE_COMMANDS=ON`，使用 **Ninja**（或 Makefile）生成器配置时会自动在构建目录生成 `compile_commands.json`，无需手动传 `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`。Visual Studio 生成器不支持该文件，需要 clangd 索引时请使用独立的 Ninja 目录：
+
+```powershell
+# 在 “x64 Native Tools Command Prompt for VS 2022” 中执行
+cmake -S . -B out/nvim-build -G Ninja -DCMAKE_BUILD_TYPE=Release `
+  -DCMAKE_PREFIX_PATH=D:/dev/tools/Qt/6.8.3/msvc2022_64 `
+  -DTETRIS_DEPLOY_QT_RUNTIME=OFF
+cmake --build out/nvim-build
+```
+
+仓库中的 [.clangd](.clangd) 指向 `out/nvim-build` 的编译数据库。clangd 会据此在后台建立并缓存项目索引；之后用 Neovim 打开 C++ 文件即可使用 `gd` 定义跳转、`gr` 引用列表、`K` 悬浮文档和补全。已有 Neovim 会话时执行 `:LspRestart` 重新加载；以后新增源文件或改 CMake 后，重新运行 `cmake --build out/nvim-build` 即可刷新编译数据库。
+
 ---
 
 ## 操作
